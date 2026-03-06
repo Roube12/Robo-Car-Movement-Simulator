@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Robo Car - Movement Sequence Simulator</title>
+  <style>
+    :root{--bg:#0f172a;--panel:#0b1220;--accent:#4f46e5;--muted:#94a3b8;--card:#071028}
+    body{margin:0;font-family:Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;background:linear-gradient(180deg,var(--bg),#071229);color:#e6eef8;display:flex;align-items:flex-start;gap:20px;padding:20px;min-height:100vh}
+    .container{display:flex;gap:20px;width:100%;max-width:1100px;margin:0 auto}
+    .left{flex:1;background:var(--card);padding:18px;border-radius:10px;box-shadow:0 6px 18px rgba(2,6,23,.6)}
+    .right{width:330px;background:var(--panel);padding:18px;border-radius:10px;box-shadow:0 6px 18px rgba(2,6,23,.6)}
+    canvas{display:block;background:linear-gradient(180deg,#06202f,#072334);border-radius:8px;width:100%;height:420px}
+    h2{margin:0 0 10px 0;font-size:18px}
+    .controls{display:flex;gap:8px;margin-top:12px;align-items:center}
+    button{background:var(--accent);border:none;color:white;padding:8px 12px;border-radius:8px;cursor:pointer;font-weight:600}
+    button.ghost{background:transparent;border:1px solid rgba(255,255,255,.06);color:var(--muted);font-weight:600}
+    .small{font-size:13px;padding:6px 10px}
+    label{font-size:13px;color:var(--muted);display:block;margin-bottom:6px}
+    .info{font-size:13px;color:var(--muted);margin-top:8px}
+    .step-list{margin-top:12px;max-height:280px;overflow:auto;padding-right:6px}
+    .step-item{padding:8px;border-radius:8px;margin-bottom:6px;background:linear-gradient(180deg,rgba(255,255,255,0.02),transparent);display:flex;justify-content:space-between;align-items:center}
+    .step-item.active{outline:2px solid rgba(79,70,229,0.18);background:linear-gradient(180deg,rgba(79,70,229,0.06),transparent)}
+    .footer{margin-top:12px;font-size:13px;color:var(--muted)}
+    .label-pill{background:rgba(255,255,255,0.03);padding:6px 8px;border-radius:999px;font-size:12px}
+    .controls .range{width:160px}
+    .status{font-weight:700}
+    @media (max-width:900px){body{padding:12px} .container{flex-direction:column} .right{width:100%}}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="left">
+      <h2>Robo Car - Movement Sequence Simulator</h2>
+      <canvas id="stage" width="900" height="420"></canvas>
+      <div class="controls">
+        <button id="startBtn">Start Demo</button>
+        <button id="pauseBtn" class="ghost small">Pause</button>
+        <button id="resetBtn" class="ghost small">Reset</button>
+        <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+          <label style="margin:0;color:var(--muted);font-size:13px">Playback speed</label>
+          <input id="speed" class="range" type="range" min="0.25" max="2" step="0.25" value="1">
+          <div id="speedVal" class="label-pill">1.0x</div>
+        </div>
+      </div>
+      <div class="info">Instructions: click <strong>Start Demo</strong> to run the exact sequence. Use Pause / Reset as needed. The simulator animates moves (2s) and spins (animated at 180°/s by default; spin durations scale with playback speed).</div>
+    </div>
+
+    <div class="right">
+      <h2>Sequence & Status</h2>
+      <div class="info" style="margin-bottom:8px">Sequence (executed in-order):</div>
+      <div id="stepList" class="step-list"></div>
+
+      <div style="margin-top:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <div>
+            <div class="status">Status: <span id="statusText">Idle</span></div>
+            <div class="info">Current step: <strong id="currentStep">—</strong></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="footer">
+        Note: Spins are animated at <strong>180°/s</strong> (so 90° → 0.5s, 360° → 2s) and both movement durations and rotations are scaled by the Playback speed slider.
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ----- Configuration -----
+    const canvas = document.getElementById('stage');
+    const ctx = canvas.getContext('2d');
+
+    // Car visual parameters
+    const car = {
+      x: 150,
+      y: canvas.height / 2,
+      w: 60,
+      h: 38,
+      angle: 0, // degrees, 0 = pointing right
+      color: '#eab308',
+    };
+
+    // Movement sequence requested by user (exact order)
+    // Moves: forward/backward for 2 seconds.
+    // Spins: right/left by degrees. Spins animated at rotationSpeed (deg/s).
+    const sequence = [
+      { type: 'move', dir: 'forward', duration: 2, label: 'Forward 2s' },
+      { type: 'rotate', dir: 'right', degrees: 90, label: 'Spin right 90°' },
+      { type: 'move', dir: 'backward', duration: 2, label: 'Backward 2s' },
+      { type: 'rotate', dir: 'left', degrees: 360, label: 'Spin left 360°' },
+      { type: 'move', dir: 'forward', duration: 2, label: 'Forward 2s' },
+      { type: 'rotate', dir: 'left', degrees: 90, label: 'Spin left 90°' },
+      { type: 'move', dir: 'backward', duration: 2, label: 'Backward 2s' }
+    ];
+
+    // Playback configuration
+    const baseMoveSpeed = 100; // px per second when playback speed = 1
+    const rotationSpeed = 180; // degrees per second at playback speed = 1
+
+    // UI elements
+    const startBtn = document.getElementById('startBtn');
+    const pauseBtn = document.getElementById('pauseBtn');
+    const resetBtn = document.getElementById('resetBtn');
+    const speedSlider = document.getElementById('speed');
+    const speedVal = document.getElementById('speedVal');
+    const stepList = document.getElementById('stepList');
+    const statusText = document.getElementById('statusText');
+    const currentStepLabel = document.getElementById('currentStep');
+
+    // Build step list UI
+    sequence.forEach((s, i) => {
+      const div = document.createElement('div');
+      div.className = 'step-item';
+      div.id = 'step-' + i;
+      div.innerHTML = `<div>${i+1}. ${s.label}</div><div class="label-pill">${s.type === 'move' ? s.duration + 's' : s.degrees + '°'}</div>`;
+      stepList.appendChild(div);
+    });
+
+    // Playback state
+    let playing = false;
+    let paused = false;
+    let playbackSpeed = Number(speedSlider.value) || 1;
+    let currentIndex = 0;
+    let stepStartTime = 0;
+    let lastTimestamp = null;
+
+    function resetSimulation() {
+      playing = false;
+      paused = false;
+      currentIndex = 0;
+      stepStartTime = 0;
+      lastTimestamp = null;
+      car.x = 150;
+      car.y = canvas.height / 2;
+      car.angle = 0;
+      statusText.textContent = 'Idle';
+      currentStepLabel.textContent = '—';
+      document.querySelectorAll('.step-item').forEach(el => el.classList.remove('active'));
+      startBtn.disabled = false;
+      pauseBtn.textContent = 'Pause';
+    }
+
+    function startDemo() {
+      if (playing && !paused) return;
+      playing = true;
+      paused = false;
+      startBtn.disabled = true;
+      statusText.textContent = 'Running';
+      stepStartTime = performance.now();
+      lastTimestamp = null;
+      requestAnimationFrame(loop);
+    }
+
+    function pauseDemo() {
+      if (!playing) return;
+      paused = !paused;
+      pauseBtn.textContent = paused ? 'Resume' : 'Pause';
+      statusText.textContent = paused ? 'Paused' : 'Running';
+      if (!paused) {
+        // resume animation; adjust stepStartTime to account for pause gap
+        stepStartTime = performance.now() - (elapsedInStep * 1000);
+        lastTimestamp = null;
+        requestAnimationFrame(loop);
+      }
+    }
+
+    // Helper to mark active step in UI
+    function markActiveStep(index) {
+      document.querySelectorAll('.step-item').forEach(el => el.classList.remove('active'));
+      const el = document.getElementById('step-' + index);
+      if (el) el.classList.add('active');
+    }
+
+    let elapsedInStep = 0; // seconds
+
+    function loop(ts) {
+      if (!playing || paused) return;
+      if (!lastTimestamp) lastTimestamp = ts;
+      const dt = (ts - lastTimestamp) / 1000; // seconds since last frame
+      lastTimestamp = ts;
+
+      if (currentIndex >= sequence.length) {
+        // finished
+        playing = false;
+        statusText.textContent = 'Complete';
+        startBtn.disabled = false;
+        currentStepLabel.textContent = 'Done';
+        markActiveStep(-1);
+        draw();
+        return;
+      }
+
+      const step = sequence[currentIndex];
+      // compute effective durations (scaled by playbackSpeed)
+      if (step.type === 'move') {
+        const totalDuration = step.duration / playbackSpeed; // seconds
+        if (stepStartTime === 0) stepStartTime = ts;
+        elapsedInStep = (ts - stepStartTime) / 1000;
+        const progress = Math.min(elapsedInStep / totalDuration, 1);
+
+        // move distance per frame
+        const movePerSecond = baseMoveSpeed * playbackSpeed; // px/s scaled by playback
+        // we will apply incremental movement according to dt so movement speed increases with playbackSpeed
+        const dir = step.dir === 'forward' ? 1 : -1;
+        const angleRad = (car.angle) * Math.PI / 180;
+        // move using dt to keep smooth
+        car.x += Math.cos(angleRad) * movePerSecond * dir * dt;
+        car.y += Math.sin(angleRad) * movePerSecond * dir * dt;
+
+        currentStepLabel.textContent = `${step.label} (${progress.toFixed(2) * 100}% )`;
+        markActiveStep(currentIndex);
+
+        if (progress >= 1 - 1e-6) {
+          // finish step
+          currentIndex++;
+          stepStartTime = ts;
+        }
+
+      } else if (step.type === 'rotate') {
+        // direction: right = +degrees, left = -degrees (clockwise positive here)
+        const deg = (step.dir === 'right' ? Math.abs(step.degrees) : -Math.abs(step.degrees));
+        const totalDuration = Math.abs(deg) / (rotationSpeed * playbackSpeed); // seconds
+        if (stepStartTime === 0) stepStartTime = ts;
+        elapsedInStep = (ts - stepStartTime) / 1000;
+        const progress = Math.min(elapsedInStep / totalDuration, 1);
+
+        // interpolate angle
+        const startAngle = step._startAngle !== undefined ? step._startAngle : (step._startAngle = car.angle);
+        const targetAngle = startAngle + deg;
+        car.angle = startAngle + (targetAngle - startAngle) * progress;
+
+        currentStepLabel.textContent = `${step.label} (${Math.round(car.angle)}°)`;
+        markActiveStep(currentIndex);
+
+        if (progress >= 1 - 1e-6) {
+          // clamp angle to exact target and proceed
+          car.angle = ((targetAngle % 360) + 360) % 360; // normalize
+          currentIndex++;
+          stepStartTime = ts;
+        }
+      }
+
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    // Drawing
+    function drawGrid() {
+      const w = canvas.width; const h = canvas.height;
+      ctx.clearRect(0,0,w,h);
+      // subtle grid
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+      ctx.lineWidth = 1;
+      for (let x=0;x<w; x+=50) { ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,h); ctx.stroke(); }
+      for (let y=0;y<h; y+=50) { ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(w,y); ctx.stroke(); }
+      ctx.restore();
+    }
+
+    function drawCar() {
+      ctx.save();
+      ctx.translate(car.x, car.y);
+      ctx.rotate(car.angle * Math.PI / 180);
+
+      // car body
+      ctx.fillStyle = car.color;
+      roundRect(ctx, -car.w/2, -car.h/2, car.w, car.h, 6, true, false);
+
+      // window or roof
+      ctx.fillStyle = 'rgba(0,0,0,0.2)';
+      ctx.fillRect(-car.w/6, -car.h/4, car.w/3, car.h/2);
+
+      // front indicator
+      ctx.fillStyle = '#0369a1';
+      ctx.fillRect(car.w/2 - 8, -8, 6, 16);
+
+      ctx.restore();
+
+      // draw center cross
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+      ctx.beginPath(); ctx.moveTo(car.x-10, car.y); ctx.lineTo(car.x+10, car.y); ctx.moveTo(car.x, car.y-10); ctx.lineTo(car.x, car.y+10); ctx.stroke();
+      ctx.restore();
+    }
+
+    function draw() {
+      drawGrid();
+
+      // bounds check: keep car inside canvas
+      if (car.x < 20) car.x = 20;
+      if (car.x > canvas.width - 20) car.x = canvas.width - 20;
+      if (car.y < 20) car.y = 20;
+      if (car.y > canvas.height - 20) car.y = canvas.height - 20;
+
+      drawCar();
+    }
+
+    // small helper: rounded rectangle drawing
+    function roundRect(ctx, x, y, w, h, r, fill, stroke) {
+      if (typeof r === 'undefined') r = 5;
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+      if (fill) ctx.fill();
+      if (stroke) ctx.stroke();
+    }
+
+    // UI wiring
+    startBtn.addEventListener('click', () => {
+      // prepare sequence internal fields
+      sequence.forEach(s => { delete s._startAngle; });
+      stepStartTime = 0;
+      lastTimestamp = null;
+      startDemo();
+    });
+    pauseBtn.addEventListener('click', () => { pauseDemo(); });
+    resetBtn.addEventListener('click', () => { resetSimulation(); draw(); });
+    speedSlider.addEventListener('input', (e) => {
+      playbackSpeed = Number(e.target.value);
+      speedVal.textContent = playbackSpeed.toFixed(2) + 'x';
+    });
+
+    // initialize
+    resetSimulation();
+    draw();
+
+    // make canvas responsive to CSS size
+    function resizeCanvasToDisplaySize() {
+      const ratio = window.devicePixelRatio || 1;
+      const style = getComputedStyle(canvas);
+      const w = Math.floor(parseFloat(style.width));
+      const h = Math.floor(parseFloat(style.height));
+      const needResize = canvas.width !== w * ratio || canvas.height !== h * ratio;
+      if (needResize) {
+        canvas.width = w * ratio;
+        canvas.height = h * ratio;
+        ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      }
+    }
+
+    window.addEventListener('resize', () => { resizeCanvasToDisplaySize(); draw(); });
+    // initial resize to match CSS
+    resizeCanvasToDisplaySize();
+  </script>
+</body>
+</html>
